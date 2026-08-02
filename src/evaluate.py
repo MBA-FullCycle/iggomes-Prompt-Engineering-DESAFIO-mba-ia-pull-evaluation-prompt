@@ -5,10 +5,11 @@ Este script:
 1. Carrega dataset de avaliação de arquivo .jsonl (datasets/bug_to_user_story.jsonl)
 2. Cria/atualiza dataset no LangSmith
 3. Puxa prompts otimizados do LangSmith Hub (fonte única de verdade)
-4. Executa prompts contra o dataset
+4. Executa o prompt contra o dataset via langsmith.evaluate(), registrando um
+   Experiment no LangSmith (runs + feedback scores) para cada execução
 5. Calcula 5 métricas (Helpfulness, Correctness, F1-Score, Clarity, Precision)
-6. Publica resultados no dashboard do LangSmith
-7. Exibe resumo no terminal
+   através de um evaluator customizado que reutiliza as rubricas de metrics.py
+6. Exibe resumo no terminal e o link do experimento no dashboard do LangSmith
 
 Suporta múltiplos providers de LLM:
 - OpenAI (gpt-4o, gpt-4o-mini)
@@ -23,7 +24,8 @@ import json
 from typing import List, Dict, Any
 from pathlib import Path
 from dotenv import load_dotenv
-from langsmith import Client
+from langsmith import Client, evaluate as langsmith_evaluate
+from langsmith.schemas import Run, Example
 from langchain import hub
 from langchain_core.prompts import ChatPromptTemplate
 from utils import check_env_vars, format_score, print_section_header, get_llm as get_configured_llm
@@ -50,14 +52,14 @@ def load_dataset_from_jsonl(jsonl_path: str) -> List[Dict[str, Any]]:
         return examples
 
     except FileNotFoundError:
-        print(f"❌ Arquivo não encontrado: {jsonl_path}")
+        print(f"Arquivo não encontrado: {jsonl_path}")
         print("\nCertifique-se de que o arquivo datasets/bug_to_user_story.jsonl existe.")
         return []
     except json.JSONDecodeError as e:
-        print(f"❌ Erro ao parsear JSONL: {e}")
+        print(f"Erro ao parsear JSONL: {e}")
         return []
     except Exception as e:
-        print(f"❌ Erro ao carregar dataset: {e}")
+        print(f"Erro ao carregar dataset: {e}")
         return []
 
 
@@ -67,10 +69,10 @@ def create_evaluation_dataset(client: Client, dataset_name: str, jsonl_path: str
     examples = load_dataset_from_jsonl(jsonl_path)
 
     if not examples:
-        print("❌ Nenhum exemplo carregado do arquivo .jsonl")
+        print("Nenhum exemplo carregado do arquivo .jsonl")
         return dataset_name
 
-    print(f"   ✓ Carregados {len(examples)} exemplos do arquivo {jsonl_path}")
+    print(f"   Carregados {len(examples)} exemplos do arquivo {jsonl_path}")
 
     try:
         datasets = client.list_datasets(dataset_name=dataset_name)
@@ -82,7 +84,7 @@ def create_evaluation_dataset(client: Client, dataset_name: str, jsonl_path: str
                 break
 
         if existing_dataset:
-            print(f"   ✓ Dataset '{dataset_name}' já existe, usando existente")
+            print(f"   Dataset '{dataset_name}' já existe, usando existente")
             return dataset_name
         else:
             dataset = client.create_dataset(dataset_name=dataset_name)
@@ -94,11 +96,11 @@ def create_evaluation_dataset(client: Client, dataset_name: str, jsonl_path: str
                     outputs=example["outputs"]
                 )
 
-            print(f"   ✓ Dataset criado com {len(examples)} exemplos")
+            print(f"   Dataset criado com {len(examples)} exemplos")
             return dataset_name
 
     except Exception as e:
-        print(f"   ⚠️  Erro ao criar dataset: {e}")
+        print(f"   Erro ao criar dataset: {e}")
         return dataset_name
 
 
@@ -106,18 +108,18 @@ def pull_prompt_from_langsmith(prompt_name: str) -> ChatPromptTemplate:
     try:
         print(f"   Puxando prompt do LangSmith Hub: {prompt_name}")
         prompt = hub.pull(prompt_name)
-        print(f"   ✓ Prompt carregado com sucesso")
+        print(f"   Prompt carregado com sucesso")
         return prompt
 
     except Exception as e:
         error_msg = str(e).lower()
 
         print(f"\n{'=' * 70}")
-        print(f"❌ ERRO: Não foi possível carregar o prompt '{prompt_name}'")
+        print(f"ERRO: Não foi possível carregar o prompt '{prompt_name}'")
         print(f"{'=' * 70}\n")
 
         if "not found" in error_msg or "404" in error_msg:
-            print("⚠️  O prompt não foi encontrado no LangSmith Hub.\n")
+            print("O prompt não foi encontrado no LangSmith Hub.\n")
             print("AÇÕES NECESSÁRIAS:")
             print("1. Verifique se você já fez push do prompt otimizado:")
             print(f"   python src/push_prompts.py")
@@ -140,42 +142,99 @@ def pull_prompt_from_langsmith(prompt_name: str) -> ChatPromptTemplate:
         raise
 
 
-def evaluate_prompt_on_example(
-    prompt_template: ChatPromptTemplate,
-    example: Any,
-    llm: Any
-) -> Dict[str, Any]:
-    try:
-        inputs = example.inputs if hasattr(example, 'inputs') else {}
-        outputs = example.outputs if hasattr(example, 'outputs') else {}
+def make_target(prompt_template: ChatPromptTemplate, llm: Any):
+    """
+    Cria a função-alvo executada pelo langsmith.evaluate() para cada exemplo
+    do dataset. Recebe os `inputs` do exemplo e retorna os `outputs` do run.
+    """
+    chain = prompt_template | llm
 
-        chain = prompt_template | llm
-
+    def target(inputs: Dict[str, Any]) -> Dict[str, Any]:
         response = chain.invoke(inputs)
-        answer = response.content
+        return {"answer": response.content}
 
-        reference = outputs.get("reference", "") if isinstance(outputs, dict) else ""
+    return target
 
-        if isinstance(inputs, dict):
-            question = inputs.get("question", inputs.get("bug_report", inputs.get("pr_title", "N/A")))
-        else:
-            question = "N/A"
+
+def make_combined_evaluator(collected_scores: List[Dict[str, float]]):
+    """
+    Cria o evaluator customizado registrado no experimento do LangSmith.
+
+    Reaproveita as 3 métricas base de metrics.py (F1, Clarity, Precision) e
+    deriva Helpfulness/Correctness com as mesmas fórmulas usadas no resto do
+    pipeline, retornando as 5 métricas como feedback de cada run no LangSmith.
+
+    Cada score também é acumulado em `collected_scores` (sem custo extra de
+    chamadas LLM) para alimentar o summary evaluator que registra as médias
+    no nível do experimento.
+    """
+
+    def combined_evaluator(run: Run, example: Example) -> List[Dict[str, Any]]:
+        inputs = example.inputs if example.inputs else {}
+        reference_outputs = example.outputs if example.outputs else {}
+        run_outputs = run.outputs if run.outputs else {}
+
+        answer = run_outputs.get("answer", "")
+        reference = reference_outputs.get("reference", "") if isinstance(reference_outputs, dict) else ""
+        question = inputs.get("question", inputs.get("bug_report", inputs.get("pr_title", "N/A"))) if isinstance(inputs, dict) else "N/A"
+
+        if not answer:
+            zero_scores = {"f1_score": 0.0, "clarity": 0.0, "precision": 0.0, "helpfulness": 0.0, "correctness": 0.0}
+            collected_scores.append(zero_scores)
+            return [{"key": key, "score": score} for key, score in zero_scores.items()]
+
+        f1 = evaluate_f1_score(question, answer, reference)
+        clarity = evaluate_clarity(question, answer, reference)
+        precision = evaluate_precision(question, answer, reference)
+
+        helpfulness = round((clarity["score"] + precision["score"]) / 2, 4)
+        correctness = round((f1["score"] + precision["score"]) / 2, 4)
+
+        collected_scores.append({
+            "f1_score": f1["score"],
+            "clarity": clarity["score"],
+            "precision": precision["score"],
+            "helpfulness": helpfulness,
+            "correctness": correctness,
+        })
+
+        return [
+            {"key": "f1_score", "score": f1["score"], "comment": f1.get("reasoning", "")},
+            {"key": "clarity", "score": clarity["score"], "comment": clarity.get("reasoning", "")},
+            {"key": "precision", "score": precision["score"], "comment": precision.get("reasoning", "")},
+            {"key": "helpfulness", "score": helpfulness},
+            {"key": "correctness", "score": correctness},
+        ]
+
+    return combined_evaluator
+
+
+def make_summary_evaluator(collected_scores: List[Dict[str, float]]):
+    """
+    Cria o summary evaluator registrado no experimento do LangSmith.
+
+    Consome os scores já calculados por `combined_evaluator` (sem novas
+    chamadas LLM) e publica as médias — Helpfulness, Correctness, F1-Score,
+    Clarity, Precision — como métricas de resumo do experimento, exatamente
+    como exibidas no terminal por `display_results`.
+    """
+
+    def summary_evaluator(runs: List[Run], examples: List[Example]) -> Dict[str, List[Dict[str, Any]]]:
+        keys = ["f1_score", "clarity", "precision", "helpfulness", "correctness"]
 
         return {
-            "answer": answer,
-            "reference": reference,
-            "question": question
+            "results": [
+                {
+                    "key": key,
+                    "score": round(
+                        sum(row[key] for row in collected_scores) / len(collected_scores), 4
+                    ) if collected_scores else 0.0,
+                }
+                for key in keys
+            ]
         }
 
-    except Exception as e:
-        print(f"      ⚠️  Erro ao avaliar exemplo: {e}")
-        import traceback
-        print(f"      Traceback: {traceback.format_exc()}")
-        return {
-            "answer": "",
-            "reference": "",
-            "question": ""
-        }
+    return summary_evaluator
 
 
 def evaluate_prompt(
@@ -183,53 +242,55 @@ def evaluate_prompt(
     dataset_name: str,
     client: Client
 ) -> Dict[str, float]:
-    print(f"\n🔍 Avaliando: {prompt_name}")
+    print(f"\nAvaliando: {prompt_name}")
 
     try:
         prompt_template = pull_prompt_from_langsmith(prompt_name)
-
-        examples = list(client.list_examples(dataset_name=dataset_name))
-        print(f"   Dataset: {len(examples)} exemplos")
-
         llm = get_llm()
 
-        f1_scores = []
-        clarity_scores = []
-        precision_scores = []
+        target = make_target(prompt_template, llm)
+        collected_scores: List[Dict[str, float]] = []
+        combined_evaluator = make_combined_evaluator(collected_scores)
+        summary_evaluator = make_summary_evaluator(collected_scores)
 
-        print("   Avaliando exemplos...")
+        print("   Executando experimento no LangSmith (langsmith.evaluate)...")
 
-        for i, example in enumerate(examples, 1):
-            result = evaluate_prompt_on_example(prompt_template, example, llm)
+        experiment_results = langsmith_evaluate(
+            target,
+            data=dataset_name,
+            evaluators=[combined_evaluator],
+            summary_evaluators=[summary_evaluator],
+            client=client,
+            experiment_prefix=prompt_name.split("/")[-1],
+            metadata={
+                "prompt_name": prompt_name,
+                "llm_provider": os.getenv("LLM_PROVIDER", "openai"),
+                "llm_model": os.getenv("LLM_MODEL", ""),
+            },
+        )
 
-            if result["answer"]:
-                f1 = evaluate_f1_score(result["question"], result["answer"], result["reference"])
-                clarity = evaluate_clarity(result["question"], result["answer"], result["reference"])
-                precision = evaluate_precision(result["question"], result["answer"], result["reference"])
-
-                f1_scores.append(f1["score"])
-                clarity_scores.append(clarity["score"])
-                precision_scores.append(precision["score"])
-
-                print(f"      [{i}/{len(examples)}] F1:{f1['score']:.2f} Clarity:{clarity['score']:.2f} Precision:{precision['score']:.2f}")
-
-        avg_f1 = sum(f1_scores) / len(f1_scores) if f1_scores else 0.0
-        avg_clarity = sum(clarity_scores) / len(clarity_scores) if clarity_scores else 0.0
-        avg_precision = sum(precision_scores) / len(precision_scores) if precision_scores else 0.0
-
-        avg_helpfulness = (avg_clarity + avg_precision) / 2
-        avg_correctness = (avg_f1 + avg_precision) / 2
-
-        return {
-            "helpfulness": round(avg_helpfulness, 4),
-            "correctness": round(avg_correctness, 4),
-            "f1_score": round(avg_f1, 4),
-            "clarity": round(avg_clarity, 4),
-            "precision": round(avg_precision, 4)
+        # `evaluate()` é bloqueante por padrão: ao final da chamada acima,
+        # `collected_scores` já contém um item por exemplo do dataset.
+        keys = ["f1_score", "clarity", "precision", "helpfulness", "correctness"]
+        scores = {
+            key: round(sum(row[key] for row in collected_scores) / len(collected_scores), 4)
+            if collected_scores else 0.0
+            for key in keys
         }
 
+        print(f"   Dataset: {len(collected_scores)} exemplos avaliados")
+
+        experiment_name = getattr(experiment_results, "experiment_name", None)
+        if experiment_name:
+            print(f"   Experimento registrado no LangSmith: {experiment_name}")
+            print(f"   Métricas de resumo (Helpfulness, Correctness, F1-Score, Clarity, Precision) publicadas no experimento.")
+
+        return scores
+
     except Exception as e:
-        print(f"   ❌ Erro na avaliação: {e}")
+        print(f"   Erro na avaliação: {e}")
+        import traceback
+        print(f"   Traceback: {traceback.format_exc()}")
         return {
             "helpfulness": 0.0,
             "correctness": 0.0,
@@ -256,20 +317,20 @@ def display_results(prompt_name: str, scores: Dict[str, float]) -> bool:
     average_score = sum(scores.values()) / len(scores)
 
     print("\n" + "-" * 50)
-    print(f"📊 MÉDIA GERAL: {average_score:.4f}")
+    print(f"MÉDIA GERAL: {average_score:.4f}")
     print("-" * 50)
 
     all_above_threshold = all(score >= 0.8 for score in scores.values())
     passed = all_above_threshold and average_score >= 0.8
 
     if passed:
-        print(f"\n✅ STATUS: APROVADO - Todas as métricas >= 0.8")
+        print(f"\nSTATUS: APROVADO - Todas as métricas >= 0.8")
     else:
-        print(f"\n❌ STATUS: REPROVADO")
+        print(f"\nSTATUS: REPROVADO")
         failed_metrics = [name for name, score in scores.items() if score < 0.8]
         if failed_metrics:
-            print(f"⚠️  Métricas abaixo de 0.8: {', '.join(failed_metrics)}")
-        print(f"⚠️  Média atual: {average_score:.4f} | Necessário: 0.8000")
+            print(f"Métricas abaixo de 0.8: {', '.join(failed_metrics)}")
+        print(f"Média atual: {average_score:.4f} | Necessário: 0.8000")
 
     return passed
 
@@ -300,7 +361,7 @@ def main():
     jsonl_path = "datasets/bug_to_user_story.jsonl"
 
     if not Path(jsonl_path).exists():
-        print(f"❌ Arquivo de dataset não encontrado: {jsonl_path}")
+        print(f"Arquivo de dataset não encontrado: {jsonl_path}")
         print("\nCertifique-se de que o arquivo existe antes de continuar.")
         return 1
 
@@ -316,7 +377,7 @@ def main():
 
     username = os.getenv("USERNAME_LANGSMITH_HUB", "")
     if not username:
-        print("❌ USERNAME_LANGSMITH_HUB não configurada no .env")
+        print("USERNAME_LANGSMITH_HUB não configurada no .env")
         print("   Configure seu username do LangSmith Hub antes de continuar.")
         return 1
 
@@ -344,7 +405,7 @@ def main():
             })
 
         except Exception as e:
-            print(f"\n❌ Falha ao avaliar '{prompt_name}': {e}")
+            print(f"\nFalha ao avaliar '{prompt_name}': {e}")
             all_passed = False
 
             results_summary.append({
@@ -364,7 +425,7 @@ def main():
     print("=" * 50 + "\n")
 
     if evaluated_count == 0:
-        print("⚠️  Nenhum prompt foi avaliado")
+        print("Nenhum prompt foi avaliado")
         return 1
 
     print(f"Prompts avaliados: {evaluated_count}")
@@ -372,8 +433,8 @@ def main():
     print(f"Reprovados: {sum(1 for r in results_summary if not r['passed'])}\n")
 
     if all_passed:
-        print("✅ Todos os prompts atingiram todas as métricas >= 0.8!")
-        print(f"\n✓ Confira os resultados em:")
+        print("Todos os prompts atingiram todas as métricas >= 0.8!")
+        print(f"\nConfira os resultados em:")
         print(f"  https://smith.langchain.com/projects/{project_name}")
         print("\nPróximos passos:")
         print("1. Documente o processo no README.md")
@@ -381,7 +442,7 @@ def main():
         print("3. Faça commit e push para o GitHub")
         return 0
     else:
-        print("⚠️  Alguns prompts não atingiram todas as métricas >= 0.8")
+        print("Alguns prompts não atingiram todas as métricas >= 0.8")
         print("\nPróximos passos:")
         print("1. Refatore os prompts com score baixo")
         print("2. Faça push novamente: python src/push_prompts.py")
