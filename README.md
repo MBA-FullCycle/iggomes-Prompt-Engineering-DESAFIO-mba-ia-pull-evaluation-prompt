@@ -480,9 +480,17 @@ STATUS: APROVADO - Todas as métricas >= 0.8
 - Prompt público: `igormoises/bug_to_user_story_v2` em
   https://smith.langchain.com/prompts
 - Dashboard de execuções (dataset com 15 exemplos + tracing detalhado por
-  exemplo): https://smith.langchain.com/projects/prompt-optimization-challenge
-- _Screenshots das avaliações e do dashboard: a inserir (capturados
-  diretamente na interface do LangSmith)._
+  exemplo): evidenciado abaixo através dos screenshots do experimento, do
+  dataset e do tracing capturados diretamente na interface do LangSmith.
+
+![Dashboard do experimento no LangSmith](dash_experimento_lang_smith.png)
+*Experimento `bug_to_user_story_v2` com as 5 métricas de resumo (Helpfulness, Correctness, F1-Score, Clarity, Precision) registradas para os 15 exemplos do dataset.*
+
+![Dataset de avaliação no LangSmith](dataset_lang_smith.png)
+*Dataset `prompt-optimization-challenge-eval` com os 15 exemplos utilizados na avaliação.*
+
+![Tracing detalhado no LangSmith](traces_lang_smith.png)
+*Tracing detalhado de um dos exemplos, mostrando a execução do prompt e os scores atribuídos pelo LLM-juiz.*
 
 **Resumo da jornada de otimização (6 iterações):** o gargalo até a última
 iteração foi o **F1-Score**, que ficou preso em ~0.77 por **recall baixo** —
