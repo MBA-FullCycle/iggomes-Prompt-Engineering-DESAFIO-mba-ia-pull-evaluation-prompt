@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 from langchain_core.messages import SystemMessage, HumanMessage
 from utils import get_eval_llm
 
-load_dotenv()
+load_dotenv()  # Carrega as variáveis definidas no arquivo .env para o ambiente do processo
 
 
 def get_evaluator_llm():
@@ -37,7 +37,7 @@ def get_evaluator_llm():
     Retorna o LLM configurado para avaliação.
     Suporta OpenAI e Google Gemini baseado no .env
     """
-    return get_eval_llm(temperature=0)
+    return get_eval_llm(temperature=0)  # Retorna o LLM juiz (EVAL_MODEL) com temperatura 0 para julgamentos determinísticos
 
 
 def extract_json_from_response(response_text: str) -> Dict[str, Any]:
@@ -46,22 +46,22 @@ def extract_json_from_response(response_text: str) -> Dict[str, Any]:
     """
     try:
         # Tentar parsear diretamente
-        return json.loads(response_text)
-    except json.JSONDecodeError:
+        return json.loads(response_text)  # Tenta interpretar a resposta inteira como um JSON válido
+    except json.JSONDecodeError:  # Caso a resposta não seja um JSON puro (ex.: veio com texto ao redor)
         # Tentar encontrar JSON no meio do texto
-        start = response_text.find('{')
-        end = response_text.rfind('}') + 1
+        start = response_text.find('{')  # Localiza a posição do primeiro "{" na resposta
+        end = response_text.rfind('}') + 1  # Localiza a posição logo após o último "}" na resposta
 
-        if start != -1 and end > start:
+        if start != -1 and end > start:  # Verifica se foi encontrado um bloco "{...}" coerente
             try:
-                json_str = response_text[start:end]
-                return json.loads(json_str)
-            except json.JSONDecodeError:
-                pass
+                json_str = response_text[start:end]  # Extrai apenas o trecho entre o primeiro "{" e o último "}"
+                return json.loads(json_str)  # Tenta fazer o parse desse trecho como JSON
+            except json.JSONDecodeError:  # Caso o trecho extraído também não seja válido
+                pass  # Ignora o erro e segue para o fallback abaixo
 
         # Se não conseguir extrair, retornar valores default
-        print(f"Não foi possível extrair JSON da resposta: {response_text[:200]}...")
-        return {"score": 0.0, "reasoning": "Erro ao processar resposta"}
+        print(f"Não foi possível extrair JSON da resposta: {response_text[:200]}...")  # Loga os primeiros 200 caracteres da resposta problemática
+        return {"score": 0.0, "reasoning": "Erro ao processar resposta"}  # Retorna um resultado padrão indicando falha de parsing
 
 
 def evaluate_f1_score(question: str, answer: str, reference: str) -> Dict[str, Any]:
@@ -84,6 +84,7 @@ def evaluate_f1_score(question: str, answer: str, reference: str) -> Dict[str, A
             "reasoning": "Explicação do LLM..."
         }
     """
+    # Rubrica enviada ao LLM-juiz: pede uma nota de Precision e uma de Recall (0.0-1.0) comparando answer x reference, para calcular o F1 a partir delas
     evaluator_prompt = f"""
 Você é um avaliador especializado em medir a qualidade de respostas geradas por IA.
 
@@ -127,29 +128,29 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (precision, recall, reasoning) da resposta
 
-        precision = float(result.get("precision", 0.0))
-        recall = float(result.get("recall", 0.0))
+        precision = float(result.get("precision", 0.0))  # Lê a nota de precision retornada, com 0.0 como padrão
+        recall = float(result.get("recall", 0.0))  # Lê a nota de recall retornada, com 0.0 como padrão
 
         # Calcular F1-Score
-        if (precision + recall) > 0:
-            f1_score = 2 * (precision * recall) / (precision + recall)
-        else:
-            f1_score = 0.0
+        if (precision + recall) > 0:  # Evita divisão por zero quando ambas as notas são 0.0
+            f1_score = 2 * (precision * recall) / (precision + recall)  # Aplica a fórmula padrão do F1-Score (média harmônica)
+        else:  # Caso precision e recall sejam ambos 0.0
+            f1_score = 0.0  # Define o F1-Score como 0.0 diretamente, sem calcular a fórmula
 
-        return {
+        return {  # Monta o dicionário de retorno com o score final e os componentes usados no cálculo
             "score": round(f1_score, 4),
             "precision": round(precision, 4),
             "recall": round(recall, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar F1-Score: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar F1-Score: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "precision": 0.0,
             "recall": 0.0,
@@ -179,6 +180,7 @@ def evaluate_clarity(question: str, answer: str, reference: str) -> Dict[str, An
             "reasoning": "Explicação do LLM..."
         }
     """
+    # Rubrica enviada ao LLM-juiz: pede uma única nota (0.0-1.0) de clareza, calculada como média de organização, linguagem, ausência de ambiguidade e concisão
     evaluator_prompt = f"""
 Você é um avaliador especializado em medir a CLAREZA de respostas geradas por IA.
 
@@ -224,20 +226,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de clareza retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar Clarity: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar Clarity: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -264,7 +266,8 @@ def evaluate_precision(question: str, answer: str, reference: str) -> Dict[str, 
             "reasoning": "Explicação do LLM..."
         }
     """
-    
+
+    # Rubrica enviada ao LLM-juiz: pede uma única nota (0.0-1.0) de precisão, calculada como média de ausência de alucinações, foco na pergunta e correção factual
     evaluator_prompt = f"""
 Você é um avaliador especializado em detectar PRECISÃO e ALUCINAÇÕES em respostas de IA.
 
@@ -311,20 +314,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de precisão retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar Precision: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar Precision: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -348,6 +351,7 @@ def evaluate_tone_score(bug_report: str, user_story: str, reference: str) -> Dic
     Returns:
         Dict com score e reasoning
     """
+    # Rubrica enviada ao LLM-juiz: métrica específica do domínio (não usada no pipeline de evaluate.py), mede tom profissional, empatia, foco em valor e linguagem positiva
     evaluator_prompt = f"""
 Você é um avaliador especializado em User Stories ágeis.
 
@@ -396,20 +400,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de tom retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar Tone Score: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar Tone Score: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -434,6 +438,7 @@ def evaluate_acceptance_criteria_score(bug_report: str, user_story: str, referen
     Returns:
         Dict com score e reasoning
     """
+    # Rubrica enviada ao LLM-juiz: métrica específica do domínio (não usada no pipeline de evaluate.py), mede formato, especificidade, quantidade e cobertura dos critérios de aceitação
     evaluator_prompt = f"""
 Você é um avaliador especializado em Critérios de Aceitação de User Stories.
 
@@ -484,20 +489,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de critérios de aceitação retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar Acceptance Criteria Score: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar Acceptance Criteria Score: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -521,6 +526,7 @@ def evaluate_user_story_format_score(bug_report: str, user_story: str, reference
     Returns:
         Dict com score e reasoning
     """
+    # Rubrica enviada ao LLM-juiz: métrica específica do domínio (não usada no pipeline de evaluate.py), mede aderência ao template "Como um / Eu quero / Para que" e separação de seções
     evaluator_prompt = f"""
 Você é um avaliador especializado em formato de User Stories ágeis.
 
@@ -574,20 +580,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de formato retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar User Story Format Score: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar User Story Format Score: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -610,6 +616,7 @@ def evaluate_completeness_score(bug_report: str, user_story: str, reference: str
     Returns:
         Dict com score e reasoning
     """
+    # Rubrica enviada ao LLM-juiz: métrica específica do domínio (não usada no pipeline de evaluate.py), mede cobertura do problema, contexto técnico, impacto, tasks e informações adicionais
     evaluator_prompt = f"""
 Você é um avaliador especializado em completude de User Stories derivadas de bugs.
 
@@ -674,20 +681,20 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 """
 
     try:
-        llm = get_evaluator_llm()
-        response = llm.invoke([HumanMessage(content=evaluator_prompt)])
-        result = extract_json_from_response(response.content)
+        llm = get_evaluator_llm()  # Obtém o LLM configurado para atuar como juiz
+        response = llm.invoke([HumanMessage(content=evaluator_prompt)])  # Envia a rubrica ao LLM-juiz e recebe a resposta
+        result = extract_json_from_response(response.content)  # Extrai o objeto JSON (score, reasoning) da resposta
 
-        score = float(result.get("score", 0.0))
+        score = float(result.get("score", 0.0))  # Lê a nota de completude retornada, com 0.0 como padrão
 
-        return {
+        return {  # Monta o dicionário de retorno com o score e a justificativa
             "score": round(score, 4),
             "reasoning": result.get("reasoning", "")
         }
 
-    except Exception as e:
-        print(f"Erro ao avaliar Completeness Score: {e}")
-        return {
+    except Exception as e:  # Captura qualquer erro na chamada ao LLM ou no processamento da resposta
+        print(f"Erro ao avaliar Completeness Score: {e}")  # Exibe a mensagem do erro ocorrido
+        return {  # Retorna um resultado zerado, sinalizando falha na avaliação
             "score": 0.0,
             "reasoning": f"Erro na avaliação: {str(e)}"
         }
@@ -696,47 +703,47 @@ NÃO adicione nenhum texto antes ou depois do JSON.
 # Exemplo de uso e testes
 if __name__ == "__main__":
     # Mostrar provider configurado
-    provider = os.getenv("LLM_PROVIDER", "openai")
-    eval_model = os.getenv("EVAL_MODEL", "gpt-4o")
+    provider = os.getenv("LLM_PROVIDER", "openai")  # Lê o provider configurado no .env, apenas para exibição
+    eval_model = os.getenv("EVAL_MODEL", "gpt-4o")  # Lê o modelo de avaliação configurado no .env, apenas para exibição
 
-    print("=" * 70)
-    print("TESTANDO MÉTRICAS CUSTOMIZADAS")
-    print("=" * 70)
-    print(f"\nProvider: {provider}")
-    print(f"Modelo de Avaliação: {eval_model}\n")
+    print("=" * 70)  # Imprime uma linha separadora
+    print("TESTANDO MÉTRICAS CUSTOMIZADAS")  # Título do bloco de teste manual
+    print("=" * 70)  # Imprime outra linha separadora
+    print(f"\nProvider: {provider}")  # Exibe o provider ativo
+    print(f"Modelo de Avaliação: {eval_model}\n")  # Exibe o modelo usado como juiz
 
-    print("=" * 70)
-    print("PARTE 1: MÉTRICAS GERAIS")
-    print("=" * 70)
+    print("=" * 70)  # Imprime uma linha separadora
+    print("PARTE 1: MÉTRICAS GERAIS")  # Título da primeira parte do teste manual
+    print("=" * 70)  # Imprime outra linha separadora
 
     # Teste das métricas gerais
-    test_question = "Qual o horário de funcionamento da loja?"
-    test_answer = "A loja funciona de segunda a sexta das 9h às 18h."
-    test_reference = "Horário de funcionamento: Segunda a Sexta 9:00-18:00, Sábado 9:00-14:00"
+    test_question = "Qual o horário de funcionamento da loja?"  # Pergunta de exemplo usada nos testes manuais
+    test_answer = "A loja funciona de segunda a sexta das 9h às 18h."  # Resposta de exemplo gerada (simulada) para o teste
+    test_reference = "Horário de funcionamento: Segunda a Sexta 9:00-18:00, Sábado 9:00-14:00"  # Referência de exemplo (ground truth) para o teste
 
-    print("\n1. F1-Score:")
-    f1_result = evaluate_f1_score(test_question, test_answer, test_reference)
-    print(f"   Score: {f1_result['score']:.2f}")
-    print(f"   Precision: {f1_result['precision']:.2f}")
-    print(f"   Recall: {f1_result['recall']:.2f}")
-    print(f"   Reasoning: {f1_result['reasoning']}\n")
+    print("\n1. F1-Score:")  # Anuncia o teste da métrica F1-Score
+    f1_result = evaluate_f1_score(test_question, test_answer, test_reference)  # Executa a avaliação de F1-Score com os dados de exemplo
+    print(f"   Score: {f1_result['score']:.2f}")  # Imprime o score de F1 obtido
+    print(f"   Precision: {f1_result['precision']:.2f}")  # Imprime a precision usada no cálculo do F1
+    print(f"   Recall: {f1_result['recall']:.2f}")  # Imprime o recall usado no cálculo do F1
+    print(f"   Reasoning: {f1_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("2. Clarity:")
-    clarity_result = evaluate_clarity(test_question, test_answer, test_reference)
-    print(f"   Score: {clarity_result['score']:.2f}")
-    print(f"   Reasoning: {clarity_result['reasoning']}\n")
+    print("2. Clarity:")  # Anuncia o teste da métrica Clarity
+    clarity_result = evaluate_clarity(test_question, test_answer, test_reference)  # Executa a avaliação de Clarity com os dados de exemplo
+    print(f"   Score: {clarity_result['score']:.2f}")  # Imprime o score de clareza obtido
+    print(f"   Reasoning: {clarity_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("3. Precision:")
-    precision_result = evaluate_precision(test_question, test_answer, test_reference)
-    print(f"   Score: {precision_result['score']:.2f}")
-    print(f"   Reasoning: {precision_result['reasoning']}\n")
+    print("3. Precision:")  # Anuncia o teste da métrica Precision
+    precision_result = evaluate_precision(test_question, test_answer, test_reference)  # Executa a avaliação de Precision com os dados de exemplo
+    print(f"   Score: {precision_result['score']:.2f}")  # Imprime o score de precisão obtido
+    print(f"   Reasoning: {precision_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("=" * 70)
-    print("PARTE 2: MÉTRICAS ESPECÍFICAS PARA BUG TO USER STORY")
-    print("=" * 70)
+    print("=" * 70)  # Imprime uma linha separadora
+    print("PARTE 2: MÉTRICAS ESPECÍFICAS PARA BUG TO USER STORY")  # Título da segunda parte do teste manual
+    print("=" * 70)  # Imprime outra linha separadora
 
     # Teste das métricas específicas de Bug to User Story
-    test_bug = "Botão de adicionar ao carrinho não funciona no produto ID 1234."
+    test_bug = "Botão de adicionar ao carrinho não funciona no produto ID 1234."  # Relato de bug de exemplo usado nos testes manuais
     test_user_story = """Como um cliente navegando na loja, eu quero adicionar produtos ao meu carrinho de compras, para que eu possa continuar comprando e finalizar minha compra depois.
 
 Critérios de Aceitação:
@@ -744,30 +751,30 @@ Critérios de Aceitação:
 - Quando clico no botão "Adicionar ao Carrinho"
 - Então o produto deve ser adicionado ao carrinho
 - E devo ver uma confirmação visual
-- E o contador do carrinho deve ser atualizado"""
+- E o contador do carrinho deve ser atualizado"""  # User story de exemplo (simulada) usada nos testes manuais
 
     test_reference_story = test_user_story  # Usando o mesmo para teste
 
-    print("\n4. Tone Score (Tom profissional e empático):")
-    tone_result = evaluate_tone_score(test_bug, test_user_story, test_reference_story)
-    print(f"   Score: {tone_result['score']:.2f}")
-    print(f"   Reasoning: {tone_result['reasoning']}\n")
+    print("\n4. Tone Score (Tom profissional e empático):")  # Anuncia o teste da métrica Tone Score
+    tone_result = evaluate_tone_score(test_bug, test_user_story, test_reference_story)  # Executa a avaliação de Tone Score com os dados de exemplo
+    print(f"   Score: {tone_result['score']:.2f}")  # Imprime o score de tom obtido
+    print(f"   Reasoning: {tone_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("5. Acceptance Criteria Score (Qualidade dos critérios):")
-    criteria_result = evaluate_acceptance_criteria_score(test_bug, test_user_story, test_reference_story)
-    print(f"   Score: {criteria_result['score']:.2f}")
-    print(f"   Reasoning: {criteria_result['reasoning']}\n")
+    print("5. Acceptance Criteria Score (Qualidade dos critérios):")  # Anuncia o teste da métrica Acceptance Criteria Score
+    criteria_result = evaluate_acceptance_criteria_score(test_bug, test_user_story, test_reference_story)  # Executa a avaliação de critérios de aceitação com os dados de exemplo
+    print(f"   Score: {criteria_result['score']:.2f}")  # Imprime o score de critérios de aceitação obtido
+    print(f"   Reasoning: {criteria_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("6. User Story Format Score (Formato correto):")
-    format_result = evaluate_user_story_format_score(test_bug, test_user_story, test_reference_story)
-    print(f"   Score: {format_result['score']:.2f}")
-    print(f"   Reasoning: {format_result['reasoning']}\n")
+    print("6. User Story Format Score (Formato correto):")  # Anuncia o teste da métrica User Story Format Score
+    format_result = evaluate_user_story_format_score(test_bug, test_user_story, test_reference_story)  # Executa a avaliação de formato com os dados de exemplo
+    print(f"   Score: {format_result['score']:.2f}")  # Imprime o score de formato obtido
+    print(f"   Reasoning: {format_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("7. Completeness Score (Completude e contexto):")
-    completeness_result = evaluate_completeness_score(test_bug, test_user_story, test_reference_story)
-    print(f"   Score: {completeness_result['score']:.2f}")
-    print(f"   Reasoning: {completeness_result['reasoning']}\n")
+    print("7. Completeness Score (Completude e contexto):")  # Anuncia o teste da métrica Completeness Score
+    completeness_result = evaluate_completeness_score(test_bug, test_user_story, test_reference_story)  # Executa a avaliação de completude com os dados de exemplo
+    print(f"   Score: {completeness_result['score']:.2f}")  # Imprime o score de completude obtido
+    print(f"   Reasoning: {completeness_result['reasoning']}\n")  # Imprime a justificativa dada pelo LLM-juiz
 
-    print("=" * 70)
-    print("TODOS OS TESTES CONCLUÍDOS!")
-    print("=" * 70)
+    print("=" * 70)  # Imprime uma linha separadora
+    print("TODOS OS TESTES CONCLUÍDOS!")  # Mensagem final indicando que o script de teste terminou
+    print("=" * 70)  # Imprime outra linha separadora
