@@ -22,16 +22,16 @@ Prompt: {seu_username}/bug_to_user_story_v1
 ==================================================
 
 Métricas Derivadas:
-  - Helpfulness: 0.45 ✗
-  - Correctness: 0.52 ✗
+  - Helpfulness: 0.45 FAIL
+  - Correctness: 0.52 FAIL
 
 Métricas Base:
-  - F1-Score: 0.48 ✗
-  - Clarity: 0.50 ✗
-  - Precision: 0.46 ✗
+  - F1-Score: 0.48 FAIL
+  - Clarity: 0.50 FAIL
+  - Precision: 0.46 FAIL
 
-❌ STATUS: REPROVADO
-⚠️  Métricas abaixo de 0.8: helpfulness, correctness, f1_score, clarity, precision
+STATUS: REPROVADO
+Métricas abaixo de 0.8: helpfulness, correctness, f1_score, clarity, precision
 ```
 
 **Exemplo de prompt OTIMIZADO (v2) — seu objetivo é chegar aqui:**
@@ -49,15 +49,15 @@ Prompt: {seu_username}/bug_to_user_story_v2
 ==================================================
 
 Métricas Derivadas:
-  - Helpfulness: 0.94 ✓
-  - Correctness: 0.96 ✓
+  - Helpfulness: 0.94 OK
+  - Correctness: 0.96 OK
 
 Métricas Base:
-  - F1-Score: 0.93 ✓
-  - Clarity: 0.95 ✓
-  - Precision: 0.92 ✓
+  - F1-Score: 0.93 OK
+  - Clarity: 0.95 OK
+  - Precision: 0.92 OK
 
-✅ STATUS: APROVADO - Todas as métricas >= 0.8
+STATUS: APROVADO - Todas as métricas >= 0.8
 ```
 
 ---
@@ -334,3 +334,239 @@ python src/evaluate.py
 - **Não altere os datasets de avaliação** - apenas os prompts em `prompts/bug_to_user_story_v2.yml`
 - **Itere, itere, itere** - é normal precisar de 3-5 iterações para atingir 0.8 em todas as métricas
 - **Documente seu processo** - a jornada de otimização é tão importante quanto o resultado final
+
+---
+
+# Documentação da Implementação
+
+As seções abaixo (tudo a partir daqui) fazem parte do entregável desta implementação:
+o processo de otimização, os resultados obtidos e as instruções de execução.
+
+## Técnicas Aplicadas (Fase 2)
+
+O prompt otimizado (`prompts/bug_to_user_story_v2.yml`) aplica três técnicas de
+Prompt Engineering, combinadas: **Few-shot Learning** (obrigatória) + **Role
+Prompting** + **Chain of Thought (CoT)**.
+
+### 1. Few-shot Learning (obrigatória)
+
+**Por quê:** o dataset (`datasets/bug_to_user_story.jsonl`) tem 15 exemplos
+divididos em 3 níveis de complexidade (5 simples, 7 médios, 3 complexos), e cada
+nível espera um **formato de saída diferente** — de um bloco simples de 5 linhas
+até um documento multi-seção com títulos `=== ... ===` e tasks técnicas
+numeradas. Sem exemplos concretos, o modelo não tem como adivinhar essa
+gradação de formato só a partir de uma instrução textual.
+
+**Como foi aplicado:** o `system_prompt` embute 3 exemplos completos de
+entrada/saída, um por nível de complexidade, calibrados a partir da inspeção
+real dos 15 exemplos do dataset:
+
+- **Exemplo 1 (SIMPLES)** — bug de um link "Esqueci minha senha" → User Story
+  curta com "Como um / Eu quero / Para que" + 5 Critérios de Aceitação em
+  Given-When-Then.
+- **Exemplo 2 (MÉDIO)** — bug de exportação de PDF com erro técnico (endpoint,
+  Out of Memory) → mesma estrutura do Exemplo 1, acrescida de um bloco
+  `Contexto Técnico:` preservando os detalhes técnicos citados no relato.
+- **Exemplo 3 (COMPLEXO)** — bug de login com 3 problemas relacionados
+  (segurança + performance + UX) e alto impacto de negócio → o template
+  expandido `=== USER STORY PRINCIPAL === / === CRITÉRIOS DE ACEITAÇÃO ===`
+  (com sub-critérios A/B/C) `/ === CRITÉRIOS TÉCNICOS === / === CONTEXTO DO
+  BUG === / === TASKS TÉCNICAS SUGERIDAS ===`.
+
+### 2. Role Prompting
+
+**Por quê:** a v1 (`prompts/bug_to_user_story_v1.yml`) não define nenhuma
+persona — o modelo não sabe se deve responder como desenvolvedor, QA ou gestor
+de produto, o que gera respostas com tom inconsistente e focadas no "bug"
+em vez de no "valor para o usuário" (prejudicando diretamente as métricas de
+Helpfulness e Clarity).
+
+**Como foi aplicado:** logo na primeira linha do `system_prompt`:
+
+```
+Você é um(a) Product Manager / Business Analyst sênior, especialista em
+transformar relatos de bugs (reportados por usuários, QA ou suporte) em
+User Stories ágeis claras, acionáveis e prontas para entrarem no backlog
+de desenvolvimento.
+```
+
+Essa persona é reforçada nas Regras de Comportamento (ex.: "SEMPRE escreva a
+persona ('Como um...') de forma específica ao contexto do bug... nunca
+genérica como apenas 'usuário'"), garantindo que o próprio *output* também
+carregue uma persona de usuário final bem definida, não só o "assistente" que
+escreve a resposta.
+
+### 3. Chain of Thought (CoT)
+
+**Por quê:** decidir automaticamente "este bug é simples, médio ou complexo?"
+e "quais critérios de aceitação capturam tudo o que foi reportado?" exige
+raciocínio antes de escrever — pedir a resposta final direto, sem passos
+intermediários, tende a produzir user stories incompletas nos bugs mais
+complexos (que é justamente onde o dataset tem menos exemplos e mais
+variação).
+
+**Como foi aplicado:** uma seção explícita "Processo de raciocínio (siga
+internamente; NÃO inclua esse raciocínio na resposta final)" com 5 passos:
+
+```
+1. Identifique quem é afetado, o que está quebrado e o valor desejado.
+2. Classifique a complexidade (SIMPLES / MÉDIO / COMPLEXO).
+3. Escolha o template de saída correspondente.
+4. Componha preservando todo dado técnico concreto do relato original.
+5. Revise: a resposta final deve conter APENAS a User Story formatada.
+```
+
+O raciocínio é deliberadamente mantido "invisível" (não deve aparecer na
+resposta final) para não contaminar a comparação da métrica com a referência
+do dataset, que também é só a User Story final, sem raciocínio exposto.
+
+---
+
+## Resultados Finais
+
+O prompt otimizado (`igormoises/bug_to_user_story_v2`) foi avaliado com o
+ciclo `push_prompts.py` → `evaluate.py` contra os **15 exemplos** do dataset
+e atingiu **todas as 5 métricas >= 0.8** — status **APROVADO**.
+
+**Configuração da avaliação:**
+
+- Provider: **OpenAI**
+- Modelo que responde (`LLM_MODEL`): `gpt-5.4-mini`
+- Modelo juiz (`EVAL_MODEL`): `gpt-5.4`
+- Prompt avaliado: `igormoises/bug_to_user_story_v2` (público no Hub)
+- Projeto LangSmith: `prompt-optimization-challenge`
+- Dataset de avaliação: `prompt-optimization-challenge-eval` (15 exemplos)
+
+**Relatório final do `evaluate.py`:**
+
+```
+Prompt: igormoises/bug_to_user_story_v2
+
+Métricas Derivadas:
+  - Helpfulness: 0.84 OK
+  - Correctness: 0.83 OK
+
+Métricas Base:
+  - F1-Score: 0.86 OK
+  - Clarity: 0.87 OK
+  - Precision: 0.81 OK
+
+MÉDIA GERAL: 0.8410
+
+STATUS: APROVADO - Todas as métricas >= 0.8
+```
+
+**Tabela comparativa (v1 vs v2):**
+
+| Métrica | v1 (baseline)* | v2 (otimizado) |
+|---|---|---|
+| Helpfulness | 0.45 | **0.84** |
+| Correctness | 0.52 | **0.83** |
+| F1-Score | 0.48 | **0.86** |
+| Clarity | 0.50 | **0.87** |
+| Precision | 0.46 | **0.81** |
+| **Média geral** | **~0.48** | **0.8410** |
+
+> \* Os valores da coluna **v1** correspondem ao exemplo ilustrativo do
+> enunciado do desafio (o baseline intencionalmente ruim). O prompt `v1`
+> **não foi avaliado neste ambiente** — o `evaluate.py` está fixado no
+> prompt `bug_to_user_story_v2`. Se desejar substituir esses valores por uma
+> medição real do `v1`, é possível executá-la (envolve uma nova rodada de
+> avaliação). Os valores da coluna **v2 são medições reais** da execução
+> descrita acima.
+
+**Evidências no LangSmith:**
+
+- Prompt público: `igormoises/bug_to_user_story_v2` em
+  https://smith.langchain.com/prompts
+- Dashboard de execuções (dataset com 15 exemplos + tracing detalhado por
+  exemplo): https://smith.langchain.com/projects/prompt-optimization-challenge
+- _Screenshots das avaliações e do dashboard: a inserir (capturados
+  diretamente na interface do LangSmith)._
+
+**Resumo da jornada de otimização (6 iterações):** o gargalo até a última
+iteração foi o **F1-Score**, que ficou preso em ~0.77 por **recall baixo** —
+a resposta não cobria detalhes técnicos que as referências do dataset
+esperavam (ex.: RecyclerView/ViewHolder, índices, sanitização), mas que não
+estavam nos relatos de bug originais. A regra "nunca inventar" protegia a
+precision mas derrubava o recall. A correção decisiva foi **distinguir FATOS
+(proibido inventar: números, métricas, nomes) de SOLUÇÕES técnicas de domínio
+(esperado propor na seção "Critérios Técnicos")**, reforçada por um exemplo
+few-shot médio. Isso elevou o F1 de ~0.77 para **0.86**, sem derrubar a
+precision.
+
+## Como Executar
+
+### Pré-requisitos
+
+- Python 3.9+ (este projeto foi validado com Python 3.13; evite o Python
+  3.14 mais recente do sistema caso ele não tenha builds pré-compilados de
+  `pydantic-core` disponíveis ainda — use `python3.13` ou outra versão
+  3.9-3.13 se isso acontecer)
+- Uma conta no [LangSmith](https://smith.langchain.com/) com uma API Key
+- Uma API Key da OpenAI **ou** da Google (Gemini), conforme o provider
+  escolhido
+
+### 1. Configurar o ambiente
+
+```bash
+python3 -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Edite o `.env` e preencha (deixando descomentado apenas o bloco do provider
+escolhido):
+
+- `LANGSMITH_API_KEY` — sua chave do LangSmith
+- `USERNAME_LANGSMITH_HUB` — seu usuário no LangSmith Hub (veja no ícone de
+  cadeado de qualquer prompt seu já publicado)
+- `LLM_PROVIDER=google` (gratuito, com limite de 15 req/min e 1500 req/dia)
+  **ou** `LLM_PROVIDER=openai`
+- `GOOGLE_API_KEY` **ou** `OPENAI_API_KEY`, conforme o provider escolhido
+
+### 2. Pull do prompt base (v1)
+
+```bash
+python src/pull_prompts.py
+```
+
+Reproduz localmente, em `prompts/bug_to_user_story_v1.yml`, o prompt
+`leonanluppi/bug_to_user_story_v1` publicado no Hub.
+
+### 3. Rodar os testes estruturais locais (rápido, sem rede)
+
+```bash
+pytest tests/test_prompts.py -v
+```
+
+Confirma que `prompts/bug_to_user_story_v2.yml` tem persona, formato,
+exemplos few-shot, nenhum `[TODO]` e pelo menos 2 técnicas declaradas —
+antes de gastar um ciclo de publicação/avaliação com um prompt
+estruturalmente quebrado.
+
+### 4. Publicar o prompt otimizado (v2)
+
+```bash
+python src/push_prompts.py
+```
+
+Valida a estrutura do `prompts/bug_to_user_story_v2.yml` e publica em
+`{USERNAME_LANGSMITH_HUB}/bug_to_user_story_v2` no Hub, como versão pública.
+
+### 5. Avaliar
+
+```bash
+python src/evaluate.py
+```
+
+Executa os 15 exemplos do dataset contra a versão `v2` publicada e reporta
+as 5 métricas (Helpfulness, Correctness, F1-Score, Clarity, Precision), com
+veredito final aprovado somente se **todas** estiverem `>= 0.8`.
+
+### 6. Iterar
+
+Se alguma métrica ficar abaixo de 0.8: edite
+`prompts/bug_to_user_story_v2.yml`, rode novamente os passos 3-5, e repita
+(espera-se de 3 a 5 rodadas) até todas as métricas passarem.
